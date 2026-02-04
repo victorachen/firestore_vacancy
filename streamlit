@@ -1,0 +1,297 @@
+import re
+import streamlit as st
+import pandas as pd
+
+# =========================
+# Streamlit config
+# =========================
+st.set_page_config(
+    page_title="Vacancy Dashboard",
+    layout="wide"
+)
+
+# =========================
+# RAW TEXT INPUT (SMS)
+# =========================
+RAW_TEXT = """New Vacancy! (Plz Update): West 8
+
+Rent Ready:
+- - - - - -
+HP 19(1/1)- $1600
+Hol 66(1/1)- $1600
+Hol 80(2/1)- $1600
+Pat 39(1/1)- $1600
+Pat 67(3/2)- $1850
+Pat 115(3/2)- $2200
+Wish 53(2/2)- $1750
+
+Unit Turns:
+- - - - - -
+Crest 14, HP 21, Hol 91, Wish 43,
+
+Rented!:
+- - - - - -
+HP 5(1/1)- $$1400 8/4
+Hol 44(2/2)- $Employee
+Hol 65(1/1)- $Transfer 92
+Hol 105(3/2)- $2000 2/15/26
+West 8(2/1)- $$1750- 3/1/2026
+West 28(2/1)- $$1,500
+West 70(3/2)- $$2000 2/6/2026
+
+New Coach/Constr:
+- - - - - -
+Bon 77, HP 7,
+
+Empty Lots:
+- - - - - -
+Av 8, Av 42, Bon 48, HP 6, Wish 2, Wish 52,
+
+No Status:
+- - - - - -
+Al 26,
+"""
+
+# =========================
+# Helpers
+# =========================
+SECTION_ORDER = [
+    "New Vacancy",
+    "Rent Ready",
+    "Unit Turns",
+    "Rented",
+    "New Coach/Constr",
+    "Empty Lots",
+    "No Status",
+]
+
+def parse_message(raw: str) -> dict:
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    sections = {k: [] for k in SECTION_ORDER}
+    current = None
+
+    for ln in lines:
+        if ln.lower().startswith("new vacancy"):
+            sections["New Vacancy"].append(ln)
+            continue
+
+        if ln.startswith("Rent Ready"):
+            current = "Rent Ready"; continue
+        if ln.startswith("Unit Turns"):
+            current = "Unit Turns"; continue
+        if ln.startswith("Rented"):
+            current = "Rented"; continue
+        if ln.startswith("New Coach"):
+            current = "New Coach/Constr"; continue
+        if ln.startswith("Empty Lots"):
+            current = "Empty Lots"; continue
+        if ln.startswith("No Status"):
+            current = "No Status"; continue
+
+        if re.fullmatch(r"[-\s]+", ln):
+            continue
+
+        if current:
+            sections[current].append(ln)
+
+    return sections
+
+
+def parse_unit_money(line):
+    m = re.match(
+        r"^\s*([A-Za-z]+)\s+([^\(]+)\((\d+/\d+)\)\s*-\s*(.+)$",
+        line
+    )
+    if not m:
+        return None
+
+    tail = m.group(4).replace("$$", "$").strip()
+    rent = None
+    rent_match = re.search(r"\$([\d,]+)", tail)
+    if rent_match:
+        rent = int(rent_match.group(1).replace(",", ""))
+
+    return {
+        "park": m.group(1),
+        "unit": m.group(2).strip(),
+        "beds_baths": m.group(3),
+        "detail": tail,
+        "rent": rent,
+        "raw": line
+    }
+
+
+def parse_comma_list(line):
+    return [x.strip() for x in line.split(",") if x.strip()]
+
+
+def unit_key(park, unit):
+    return f"{park}_{unit}".replace(" ", "")
+
+# =========================
+# State
+# =========================
+if "notes" not in st.session_state:
+    st.session_state["notes"] = {}
+
+sections = parse_message(RAW_TEXT)
+
+# =========================
+# UI
+# =========================
+st.title("Vacancy Dashboard (Prototype)")
+st.caption("Live UI mapped from SMS text. Notes are temporary (session-only).")
+
+search = st.text_input("Search", "").lower().strip()
+
+# New Vacancy banner
+if sections["New Vacancy"]:
+    st.warning(sections["New Vacancy"][0])
+
+tabs = st.tabs([s for s in SECTION_ORDER if s != "New Vacancy"])
+
+# -------------------------
+# Rent Ready
+# -------------------------
+with tabs[0]:
+    st.subheader("Rent Ready")
+
+    rows = []
+    for ln in sections["Rent Ready"]:
+        parsed = parse_unit_money(ln)
+        if parsed:
+            rows.append(parsed)
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        if search:
+            df = df[df.apply(lambda r: search in r.raw.lower(), axis=1)]
+        st.dataframe(
+            df[["park", "unit", "beds_baths", "rent", "detail"]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    for r in rows:
+        k = unit_key(r["park"], r["unit"])
+        if search and search not in r["raw"].lower():
+            continue
+
+        with st.expander(f'{r["park"]} {r["unit"]} ({r["beds_baths"]}) — {r["detail"]}'):
+            note = st.text_area(
+                "Optional context (not in SMS)",
+                value=st.session_state["notes"].get(k, ""),
+                key=f"rr_{k}",
+                height=80
+            )
+            if st.button("Save", key=f"rr_save_{k}"):
+                st.session_state["notes"][k] = note
+                st.success("Saved (session only)")
+
+# -------------------------
+# Unit Turns
+# -------------------------
+with tabs[1]:
+    st.subheader("Unit Turns")
+    items = []
+    for ln in sections["Unit Turns"]:
+        items.extend(parse_comma_list(ln))
+
+    if search:
+        items = [x for x in items if search in x.lower()]
+
+    st.write(", ".join(items))
+
+    for t in items:
+        parts = t.split()
+        park = parts[0]
+        unit = " ".join(parts[1:])
+        k = unit_key(park, unit)
+
+        with st.expander(t):
+            note = st.text_area(
+                "Optional context",
+                value=st.session_state["notes"].get(k, ""),
+                key=f"ut_{k}",
+                height=80
+            )
+            if st.button("Save", key=f"ut_save_{k}"):
+                st.session_state["notes"][k] = note
+                st.success("Saved")
+
+# -------------------------
+# Rented
+# -------------------------
+with tabs[2]:
+    st.subheader("Rented")
+
+    rows = []
+    for ln in sections["Rented"]:
+        parsed = parse_unit_money(ln)
+        if parsed:
+            rows.append(parsed)
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        if search:
+            df = df[df.apply(lambda r: search in r.raw.lower(), axis=1)]
+        st.dataframe(
+            df[["park", "unit", "beds_baths", "rent", "detail"]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    for r in rows:
+        k = unit_key(r["park"], r["unit"])
+        if search and search not in r["raw"].lower():
+            continue
+
+        with st.expander(f'{r["park"]} {r["unit"]} ({r["beds_baths"]}) — {r["detail"]}'):
+            note = st.text_area(
+                "Optional context",
+                value=st.session_state["notes"].get(k, ""),
+                key=f"r_{k}",
+                height=80
+            )
+            if st.button("Save", key=f"r_save_{k}"):
+                st.session_state["notes"][k] = note
+                st.success("Saved")
+
+# -------------------------
+# New Coach / Construction
+# -------------------------
+with tabs[3]:
+    st.subheader("New Coach / Construction")
+    items = []
+    for ln in sections["New Coach/Constr"]:
+        items.extend(parse_comma_list(ln))
+    if search:
+        items = [x for x in items if search in x.lower()]
+    st.write(", ".join(items))
+
+# -------------------------
+# Empty Lots
+# -------------------------
+with tabs[4]:
+    st.subheader("Empty Lots")
+    items = []
+    for ln in sections["Empty Lots"]:
+        items.extend(parse_comma_list(ln))
+    if search:
+        items = [x for x in items if search in x.lower()]
+    st.write(", ".join(items))
+
+# -------------------------
+# No Status
+# -------------------------
+with tabs[5]:
+    st.subheader("No Status")
+    items = []
+    for ln in sections["No Status"]:
+        items.extend(parse_comma_list(ln))
+    if search:
+        items = [x for x in items if search in x.lower()]
+    st.write(", ".join(items))
+
+st.divider()
+st.caption("Next step: replace session notes with Firestore for persistence.")
